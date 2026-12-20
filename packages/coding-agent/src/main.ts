@@ -218,6 +218,17 @@ import { ensureTheme, getTerminalAppearance, initTheme, stopThemeWatcher } from 
 
 type RunAcpMode = (createSession: AcpSessionFactory) => Promise<never>;
 
+/** What an embedder's session host receives besides the session; see {@link RunRootCommandDependencies.runSessionHost}. */
+export interface SessionHostContext {
+	/** Install the host's tool UI (dialogs, notifications); the session starts with `hasUI` as under `--mode rpc-ui`. */
+	setToolUIContext: (uiContext: ExtensionUIContext, hasUI: boolean) => void;
+	eventBus: EventBus;
+	subagentEventBus: EventBus;
+	mcpManager: MCPManager | undefined;
+}
+
+export type RunSessionHost = (session: AgentSession, host: SessionHostContext) => Promise<void>;
+
 type SessionPicker = (
 	sessions: SessionInfo[],
 	options?: SessionPickerOptions<SessionInfo>,
@@ -1789,6 +1800,13 @@ export interface RunRootCommandDependencies {
 	discoverAuthStorage?: typeof discoverAuthStorage;
 	selectSession?: SessionPicker;
 	runAcpMode?: RunAcpMode;
+	/**
+	 * Run the session in an embedder's own host instead of the TUI, print or RPC modes. The launch goes through
+	 * the normal startup (settings, auth, `--resume`/`--model`/`--tools`, extensions, MCP, session creation) with
+	 * the protocol-host behavior of `--mode rpc-ui`: stdin is left to the host, the tool UI is enabled, and a
+	 * session without a model still starts. The process ends when the returned promise settles.
+	 */
+	runSessionHost?: RunSessionHost;
 	createForeignSessionStore?: (source: ForeignSessionSource) => ForeignSessionStore;
 	settings?: Settings;
 	forceSetupWizard?: boolean;
@@ -1877,15 +1895,18 @@ export async function runRootCommand(
 
 		let cwd = getProjectDir();
 		// Classified before opening storage so database connections pick the right busy timeout.
-		const isProtocolMode = isRpcMode(mode) || mode === "acp";
+		const sessionHost = deps.runSessionHost;
+		const isProtocolMode = isRpcMode(mode) || mode === "acp" || sessionHost !== undefined;
 		// Protocol modes own stdin; reading it as a prompt would consume JSON-RPC frames.
 		const pipedInput = isProtocolMode ? undefined : await logger.time("readPipedInput", readPipedInput);
 		// Without a terminal on stdin the TUI cannot run: such a launch is always headless.
 		const autoPrint =
 			(pipedInput !== undefined || process.stdin.isTTY !== true) &&
 			!parsedArgs.print &&
-			parsedArgs.mode === undefined;
-		const isInteractive = !parsedArgs.print && !autoPrint && parsedArgs.mode === undefined;
+			parsedArgs.mode === undefined &&
+			sessionHost === undefined;
+		const isInteractive =
+			!parsedArgs.print && !autoPrint && parsedArgs.mode === undefined && sessionHost === undefined;
 		// The TUI owns its Tern pane or cmux workspace; omp processes it starts keep their browser tabs out.
 		if (isInteractive) claimTerminal();
 		// Before session resolution, so a usage error leaves no forked/imported transcript behind.
@@ -1935,7 +1956,7 @@ export async function runRootCommand(
 		if (parsedArgs.noJudge) cfgNoJudge.override(settingsInstance, true);
 		if (parsedArgs.noSpotlight) cfgNoSpotlight.override(settingsInstance, true);
 		if (parsedArgs.offline) cfgOffline.override(settingsInstance, true);
-		if (isRpcMode(parsedArgs.mode)) applyProtocolDefaults("rpc", settingsInstance);
+		if (isRpcMode(parsedArgs.mode) || sessionHost) applyProtocolDefaults("rpc", settingsInstance);
 		else if (parsedArgs.mode === "acp") applyProtocolDefaults("acp", settingsInstance);
 
 		const modelRegistry = logger.time(
@@ -1943,8 +1964,10 @@ export async function runRootCommand(
 			() => new ModelRegistry(authStorage, undefined, { settings: settingsInstance }),
 		);
 		createAuthStorageSettingsSync(settingsInstance, authStorage, modelRegistry);
-		if (parsedArgs.noPty || parsedArgs.mode === "rpc-ui") Bun.env.PI_NO_PTY = "1";
-		if (parsedArgs.noTitle || isRpcMode(parsedArgs.mode) || parsedArgs.mode === "acp") Bun.env.PI_NO_TITLE = "1";
+		if (parsedArgs.noPty || parsedArgs.mode === "rpc-ui" || sessionHost) Bun.env.PI_NO_PTY = "1";
+		if (parsedArgs.noTitle || isRpcMode(parsedArgs.mode) || sessionHost || parsedArgs.mode === "acp") {
+			Bun.env.PI_NO_TITLE = "1";
+		}
 
 		logger.time("initializeWithSettings", initializeWithSettings, settingsInstance);
 
@@ -2228,7 +2251,7 @@ export async function runRootCommand(
 			return Object.assign(options, {
 				authStorage,
 				modelRegistry,
-				hasUI: isInteractive || mode === "rpc-ui",
+				hasUI: isInteractive || mode === "rpc-ui" || sessionHost !== undefined,
 				allowSessionModelFallback: isInteractive,
 				settingsApproval: isInteractive,
 				tuiTranscript: isInteractive,
@@ -2641,7 +2664,8 @@ export async function runRootCommand(
 		for (const warning of modelRegistry.drainConfigWarnings()) startupWarning(warning);
 		if (modelRegistryError) notifs.push({ kind: "error", message: modelRegistryError.message });
 
-		if (!isInteractive && !session.model) {
+		// An embedder's host lets its user pick a model or log in, as the TUI does.
+		if (!isInteractive && !sessionHost && !session.model) {
 			if (modelRegistryError) process.stderr.write(`${chalk.red(modelRegistryError.message)}\n\n`);
 			process.stderr.write(`${chalk.red(modelFallbackMessage || "No models available.")}\n`);
 			const availableModels = modelRegistry.getAvailable();
@@ -2676,13 +2700,17 @@ export async function runRootCommand(
 			process.exit(1);
 		}
 
-		if (isRpcMode(mode) || isInteractive) {
+		if (isRpcMode(mode) || sessionHost || isInteractive) {
 			// Long-lived hosts apply on-disk config edits live (no-op unless this is the persisting global instance).
 			settingsInstance.startWatching();
 			postmortem.register("settings-file-watcher", () => settingsInstance.stopWatching(), { exitOnly: true });
 		}
 
-		if (isRpcMode(mode)) {
+		if (sessionHost) {
+			stopStartupWatchdog();
+			logger.endTiming();
+			await sessionHost(session, { setToolUIContext, eventBus, subagentEventBus, mcpManager });
+		} else if (isRpcMode(mode)) {
 			const { runRpcMode } = await import("./modes/rpc/rpc-mode");
 			stopStartupWatchdog();
 			logger.endTiming();
