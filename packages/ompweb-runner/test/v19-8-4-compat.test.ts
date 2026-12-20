@@ -18,7 +18,7 @@ describe("v19.8.4 runner compatibility", () => {
 	});
 
 	it("resumes the same schema-v3 id and path without dropping unknown optional fields", async () => {
-		const manager = await SessionManager.open(fixturePath, undefined, undefined, { throwIfMissing: true });
+		const manager = await SessionManager.open(fixturePath, undefined, undefined, { throwIfMissing: true, suppressBreadcrumb: true });
 		try {
 			expect(manager.getSessionId()).toBe(SESSION_ID);
 			expect(manager.getSessionFile()).toBe(path.resolve(fixturePath));
@@ -33,7 +33,7 @@ describe("v19.8.4 runner compatibility", () => {
 		using dir = TempDir.createSync("ompweb-malformed-session-");
 		const malformedPath = dir.join("malformed.jsonl");
 		await Bun.write(malformedPath, "{not-json}\n");
-		await expect(SessionManager.open(malformedPath, undefined, undefined, { throwIfMissing: true })).rejects.toThrow(
+		await expect(SessionManager.open(malformedPath, undefined, undefined, { throwIfMissing: true, suppressBreadcrumb: true })).rejects.toThrow(
 			/the session header is missing or malformed\. The file was not modified\./,
 		);
 		expect(await Bun.file(malformedPath).bytes()).toEqual(new TextEncoder().encode("{not-json}\n"));

@@ -54,7 +54,7 @@ export async function startHost(): Promise<TestHost> {
 	const waiters = new Set<{ match: (frame: Frame) => boolean; resolve: (frame: Frame) => void }>();
 	const hello = Promise.withResolvers<Frame>();
 	let client: Bun.Socket | undefined;
-	let buffered = "";
+	const buffers = new WeakMap<Bun.Socket, string>();
 	let nextId = 1;
 
 	const receive = (frame: Frame) => {
@@ -73,10 +73,10 @@ export async function startHost(): Promise<TestHost> {
 			open: socket => {
 				client = socket;
 			},
-			data: (_socket, data) => {
-				buffered += data.toString();
+			data: (socket, data) => {
+				const buffered = (buffers.get(socket) ?? "") + data.toString();
 				const lines = buffered.split("\n");
-				buffered = lines.pop() ?? "";
+				buffers.set(socket, lines.pop() ?? "");
 				for (const line of lines) if (line.trim()) receive(JSON.parse(line) as Frame);
 			},
 		},

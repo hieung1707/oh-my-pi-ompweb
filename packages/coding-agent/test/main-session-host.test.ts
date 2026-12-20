@@ -38,6 +38,8 @@ function launchArgs(sessionDir: string): Args {
 }
 
 it("hands one fully started session to the headless host instead of interactive, print, or RPC mode", async () => {
+	delete process.env.PI_NO_PTY;
+	delete process.env.PI_NO_TITLE;
 	const dir = TempDir.createSync("@pi-session-host-");
 	tempDirs.push(dir);
 	const authStorage = await AuthStorage.create(":memory:");
