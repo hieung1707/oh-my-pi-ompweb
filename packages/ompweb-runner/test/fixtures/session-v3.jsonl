@@ -1,0 +1,2 @@
+{"type":"session","version":3,"id":"6c704bd3-57a2-4e36-b60e-e28f43a2e22f","timestamp":"2026-12-20T00:00:00.000Z","cwd":"/","futureHeader":{"preserve":true}}
+{"type":"message","id":"message-1","parentId":null,"timestamp":"2026-12-20T00:00:01.000Z","message":{"role":"user","content":"Resume this exact session","timestamp":1},"futureOptional":{"preserve":["unknown","fields"]}}
