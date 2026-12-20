@@ -13,6 +13,7 @@ import {
 	hostProbeFilename,
 	resolveTargetMembers,
 	verifyHostAddonLoads,
+	verifyLinuxAddon,
 } from "../../../scripts/bazel-natives";
 import { resolveLocalHostAddon } from "../../../scripts/host-detect";
 import { hasVersionStampSlot, stampNativeVersion } from "../../../scripts/stamp-native-version";
@@ -71,6 +72,15 @@ describe("verifyHostAddonLoads", () => {
 			const failure = await failureOf(verifyHostAddonLoads(addon, 500));
 			expect(failure).toBeInstanceOf(Error);
 			expect(messageOf(failure)).toContain("did not finish within 0.5s");
+		},
+	);
+});
+
+describe("verifyLinuxAddon", () => {
+	test.skipIf(process.platform !== "linux" || !existsSync(hostAddon))(
+		"keeps the Linux host addon within its allowed dynamic libraries",
+		async () => {
+			expect(await failureOf(verifyLinuxAddon(hostAddon))).toBeUndefined();
 		},
 	);
 });
