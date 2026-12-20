@@ -1,0 +1,103 @@
+name: Release ompweb runner
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - integration/omp-19.8.4
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Linux x64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - name: Install Bun dependencies
+        uses: ./.github/actions/bun-install
+
+      - name: Compute immutable release version
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAMP="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M "$GITHUB_SHA")"
+          SHA7="$(git rev-parse --short=7 "$GITHUB_SHA")"
+          VERSION="19.8.4-int.${STAMP}.g${SHA7}"
+          REL="v${VERSION}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "REL=$REL" >> "$GITHUB_ENV"
+
+      - name: Stamp runner and native package versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun -e '
+            for (const file of ["packages/utils/package.json", "packages/natives/package.json"]) {
+              const manifest = await Bun.file(file).json();
+              manifest.version = process.env.VERSION;
+              await Bun.write(file, JSON.stringify(manifest, null, "\t") + "\n");
+            }
+          '
+
+      - name: Configure Bazel cache
+        id: bazel-cache
+        uses: ./.github/actions/bazel-cache
+
+      - name: Build Linux x64 runner
+        shell: bash
+        env:
+          OMP_BAZEL_RC: ${{ steps.bazel-cache.outputs.rc }}
+        run: |
+          set -euo pipefail
+          ulimit -Sn 65536
+          OMP_NATIVE_BUILD_BACKEND=bazel bun scripts/bazel-natives.ts linux-x64 --dest packages/natives/native
+          bun packages/ompweb-runner/scripts/build-binary.ts linux-x64
+          ASSET_DIR="$RUNNER_TEMP/ompweb-runner-release"
+          mkdir -p "$ASSET_DIR"
+          mv packages/ompweb-runner/release/ompweb-omp-linux-x64 "$ASSET_DIR/"
+          rmdir packages/ompweb-runner/release
+
+      - name: Probe runner and emit metadata
+        shell: bash
+        env:
+          HOME: ${{ runner.temp }}/ompweb-probe/home
+          XDG_DATA_HOME: ${{ runner.temp }}/ompweb-probe/data
+        run: |
+          set -euo pipefail
+          ASSET_DIR="$RUNNER_TEMP/ompweb-runner-release"
+          mkdir -p "$HOME" "$XDG_DATA_HOME"
+          "$ASSET_DIR/ompweb-omp-linux-x64" --runner-info > "$ASSET_DIR/ompweb-omp.json"
+          expected="{\"protocol\":1,\"omp\":\"$VERSION\"}"
+          if ! printf '%s\n' "$expected" | cmp -s - "$ASSET_DIR/ompweb-omp.json"; then
+            echo "::error::Runner protocol or version does not match the immutable release version."
+            exit 1
+          fi
+          "$ASSET_DIR/ompweb-omp-linux-x64" --smoke-test
+
+      - name: Generate SHA-256 manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ompweb-runner-release"
+          sha256sum ompweb-omp-linux-x64 > ompweb-omp.sha256
+          grep -Eq '^[0-9a-f]{64}  ompweb-omp-linux-x64$' ompweb-omp.sha256
+
+      - name: Create immutable GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ASSET_DIR="$RUNNER_TEMP/ompweb-runner-release"
+          gh release create "$REL" --target "$GITHUB_SHA" \
+            --title "$REL" \
+            --notes "ompweb runner for Linux x64, built from $GITHUB_SHA." \
+            "$ASSET_DIR/ompweb-omp-linux-x64" \
+            "$ASSET_DIR/ompweb-omp.sha256" \
+            "$ASSET_DIR/ompweb-omp.json"
